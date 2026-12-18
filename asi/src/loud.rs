@@ -261,7 +261,7 @@ pub struct Loud {
 impl Loud {
     /// `on`: normalize_local_files; `target`: local_files_lufs.
     pub fn new(on: bool, target: f64) -> Self {
-        let path = crate::our_dir().join("vi_radio_loudness.txt");
+        let path = crate::our_dir().join("desktop_radio_loudness.txt");
         let kept = std::fs::read_to_string(&path).map(|t| parse(&t)).unwrap_or_default();
         let mut on = on;
         if !on {

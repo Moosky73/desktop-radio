@@ -15,6 +15,8 @@ pub const NAME_DONOR: u32 = 0xFD094486; // UI table row we repurpose (off-wheel 
 pub const VAULT_KEY: u32 = 0x6c6e7c4a;  // text key of "The Vault" (station off the wheel here): its string pointer becomes ours
 pub const ST_SIZE: usize = 0x670; pub const AS_OFF: usize = 0x700; pub const AS_MAX: usize = 0x400; pub const ST_SLOT: usize = 0x61c;
 pub const O_TAB: usize = 0x8; pub const O_TAB_CNT: usize = 0x10;
+/// The station's name on the wheel.
+pub const STATION_NAME: &str = "Desktop Radio";
 pub const NAME_MAX: usize = 0x100; pub const NAME_OFF: usize = 0xe00; // label buffer inside the clone page (radio_link.py writes it too)
 
 pub const KNOWN_ENTRY: usize = 0x1a404dc7f0; // key table entry seen on every launch so far; verified before use
@@ -158,7 +160,7 @@ unsafe fn vault_text_obj(obj: usize) -> Option<usize> {
     let sp = usize::from_le_bytes(copy::<8>(obj + 8)?);
     if sp <= 0x10000 { return None; }
     let s = copy::<10>(sp)?;
-    (s == *b"The Vault\0" || s.starts_with(b"Spotify") || s.starts_with(b"QBZ\0")).then_some(obj)
+    (s == *b"The Vault\0" || s.starts_with(b"Spotify") || s.starts_with(b"QBZ\0") || s.starts_with(b"Desktop Radio\0")).then_some(obj)
 }
 
 /// The Vault's text entry is somewhere in memory (a scan: see find_text_scan). For hosts that do not keep it at
@@ -223,7 +225,7 @@ pub unsafe fn adopt_text(obj: usize) {
     if clone == 0 || TEXT_OBJ.load(Ordering::SeqCst) != 0 || vault_text_obj(obj).is_none() { return; }
     if TEXT_OBJ.compare_exchange(0, obj, Ordering::SeqCst, Ordering::SeqCst).is_err() { return; }
     let buf = clone + NAME_OFF;
-    write_name(buf, "QBZ");
+    write_name(buf, STATION_NAME);
     let old = rq(obj + 8);
     if old != buf { TEXT_PTR_OLD.store(old, Ordering::SeqCst); }
     wq(obj + 8, buf);
@@ -231,7 +233,7 @@ pub unsafe fn adopt_text(obj: usize) {
     // the wheel takes the new name at its next refresh
     let image = crate::image_base();
     if image != 0 { let r = radio_object(image); if r != 0 { set_changed(r); } }
-    log(&format!("text obj {obj:#x} (from the game's lookup): string pointer {old:#x} -> clone label buffer {buf:#x} (\"QBZ\")"));
+    log(&format!("text obj {obj:#x} (from the game's lookup): string pointer {old:#x} -> clone label buffer {buf:#x} (\"{STATION_NAME}\")"));
 }
 
 pub unsafe fn write_name(buf: usize, text: &str) {

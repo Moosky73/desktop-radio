@@ -153,34 +153,15 @@ fn run() {
     let mut announced = 0u32;
     let mut restarts = 0u32;
     while !STOP.load(Ordering::SeqCst) {
-        // QBZ fork: QBZ's sound comes from the Linux helper over TCP (qbz.rs), not from a Windows process
-        #[cfg(not(feature = "pengvin"))]
-        let s = match std::net::TcpStream::connect_timeout(&crate::qbz::addr(), Duration::from_millis(300)) {
-            Ok(s) => s,
-            Err(_) => {
-                if announced != 1 { log("beat: waiting for the QBZ helper (vi-radio-qbz.py) for QBZ's sound"); announced = 1; }
-                if !nap(2000) { break; }
-                continue;
-            }
-        };
-        // PengVIn build: from the helper's ring file (qbz.rs file link)
-        #[cfg(feature = "pengvin")]
-        let s = match std::fs::File::open(crate::qbz::file::dir().join("audio.ring")) {
-            Ok(s) => s,
-            Err(_) => {
-                if announced != 1 { log("beat: waiting for the QBZ helper's audio.ring for QBZ's sound"); announced = 1; }
-                if !nap(1000) { break; }
-                continue;
-            }
-        };
-        if announced != 2 { log("beat: receiving QBZ's sound from the helper"); announced = 2; }
-        // a panic in here (logged by the hook) drops the connection on the way out; the tracker it left
-        // half-updated is replaced
-        #[cfg(not(feature = "pengvin"))]
-        let capture = capture_tcp;
-        #[cfg(feature = "pengvin")]
-        let capture = capture_ring;
-        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| capture(s, &mut dsp))) {
+        // Desktop Radio: the player's sound from the player engine in this process (player.rs)
+        if !crate::player::running() {
+            if announced != 1 { log("beat: waiting for the player engine for the player's sound"); announced = 1; }
+            if !nap(1000) { break; }
+            continue;
+        }
+        if announced != 2 { log("beat: receiving the player's sound from the player engine"); announced = 2; }
+        // a panic in here (logged by the hook) leaves the capture; the tracker it left half-updated is replaced
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| capture_engine(&mut dsp))) {
             Ok(Ok(())) => {}
             Ok(Err(e)) => {
                 if e != last_err { log(&format!("beat: capture error: {e}")); last_err = e; }
@@ -203,123 +184,42 @@ fn run() {
     unsafe { CoUninitialize(); }
 }
 
-/// QBZ fork: receive QBZ's sound from the helper until it closes, an error happens or stop() is called. The helper
-/// sends raw interleaved stereo f32 (little-endian) at 48 kHz, in real time; silence while QBZ is paused or its sound
-/// is on the speakers.
-fn capture_tcp(mut s: std::net::TcpStream, dsp: &mut Dsp) -> Result<(), String> {
-    use std::io::{ErrorKind, Read, Write};
-    let _ = s.set_nodelay(true);
-    s.write_all(b"AUDIO\n").map_err(|e| format!("hello: {e}"))?;
-    s.set_read_timeout(Some(Duration::from_millis(200))).map_err(|e| format!("read timeout: {e}"))?;
+/// Desktop Radio: take the player's sound from the engine (player.rs) as it is recorded, until stop() or the engine
+/// stops. Raw interleaved stereo f32 at 48 kHz, at the player's own level; nothing while the player is paused or not
+/// routed to the game.
+fn capture_engine(dsp: &mut Dsp) -> Result<(), String> {
     let _ready = CaptureReady::new(&CAPTURE_READY); // cleared on errors, normal exit and panic
-    let mut raw: Vec<u8> = Vec::with_capacity(1 << 16);
-    let mut tmp = vec![0u8; 16384];
-    let mut pkt: Vec<f32> = Vec::with_capacity(4096);
     let mut stereo: Vec<f32> = Vec::with_capacity(4096);
     let mut mono: Vec<f32> = Vec::with_capacity(2048);
+    let mut pkt: Vec<f32> = Vec::with_capacity(1 << 16);
     let mut around = Around::new(crate::inject::capture_gain(), crate::inject::volume_gen());
     while !STOP.load(Ordering::SeqCst) {
-        let n = match s.read(&mut tmp) {
-            Ok(0) => return Err("the helper closed the audio connection".into()),
-            Ok(n) => n,
-            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted) => continue,
-            Err(e) => return Err(format!("audio read: {e}")),
-        };
-        raw.extend_from_slice(&tmp[..n]);
-        let whole = raw.len() / 8 * 8;
-        if whole == 0 { continue; }
-        let frames = whole / 8;
         pkt.clear();
-        pkt.extend(raw[..whole].chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])));
-        raw.drain(..whole);
-        let comp = crate::inject::capture_gain();
-        let now = now_s();
-        clean_samples(&pkt, &mut stereo);
-        mono.clear();
-        let around_line;
-        if stereo.iter().all(|&x| x == 0.0) {
-            mono.resize(frames, 0.0);
-            around_line = around.push(None, frames, comp, crate::inject::volume_gen());
-            crate::inject::push(None, frames, now);
-        } else {
-            mono.extend(stereo.chunks_exact(2).map(|c| (c[0] * 0.5 + c[1] * 0.5) * comp));
-            around_line = around.push(Some(&stereo), frames, comp, crate::inject::volume_gen());
-            crate::inject::push(Some(&stereo), frames, now);
-        }
-        if let Some(l) = around_line { log(&l); }
-        dsp.push(&mono, now - frames as f64 / SR as f64, false);
-    }
-    Ok(())
-}
-
-/// PengVIn build: read QBZ's sound from the helper's audio.ring (helper Ring: 64-byte header, b"VIRQ", capacity in
-/// frames at +16, session at +20, frames written so far at +24; then the frames) as it is written, until stop(), a new
-/// session (the helper started again: the file was replaced, so this handle is stale) or 2 s without new frames (QBZ
-/// paused, or the helper gone; the caller opens the file again).
-#[cfg(feature = "pengvin")]
-fn capture_ring(mut f: std::fs::File, dsp: &mut Dsp) -> Result<(), String> {
-    use std::io::{Read, Seek, SeekFrom};
-    const HDR: u64 = 64;
-    let mut hdr = [0u8; 32];
-    let mut read_hdr = |f: &mut std::fs::File| -> Option<(u64, u32, u64)> {
-        f.seek(SeekFrom::Start(0)).ok()?;
-        f.read_exact(&mut hdr).ok()?;
-        if &hdr[0..4] != b"VIRQ" { return None; }
-        let cap = u32::from_le_bytes(hdr[16..20].try_into().ok()?) as u64;
-        let session = u32::from_le_bytes(hdr[20..24].try_into().ok()?);
-        let wpos = u64::from_le_bytes(hdr[24..32].try_into().ok()?);
-        (cap > 0).then_some((cap, session, wpos))
-    };
-    let (cap, session, mut rpos) = read_hdr(&mut f).ok_or("audio.ring has no header yet")?;
-    let _ready = CaptureReady::new(&CAPTURE_READY); // cleared on errors, normal exit and panic
-    let mut raw: Vec<u8> = Vec::with_capacity(1 << 16);
-    let mut stereo: Vec<f32> = Vec::with_capacity(4096);
-    let mut mono: Vec<f32> = Vec::with_capacity(2048);
-    let mut pkt: Vec<f32> = Vec::with_capacity(4096);
-    let mut around = Around::new(crate::inject::capture_gain(), crate::inject::volume_gen());
-    let mut last_new = Instant::now();
-    while !STOP.load(Ordering::SeqCst) {
-        let Some((c, sess, wpos)) = read_hdr(&mut f) else { return Err("audio.ring header unreadable".into()) };
-        if c != cap || sess != session { return Ok(()); }
-        if wpos <= rpos {
-            if last_new.elapsed() > Duration::from_secs(2) { return Ok(()); }
+        crate::player::take_audio(&mut pkt);
+        if pkt.is_empty() {
+            if !crate::player::running() { return Ok(()); }
             std::thread::sleep(Duration::from_millis(5));
             continue;
         }
-        last_new = Instant::now();
-        // fallen behind by most of the ring: skip to 50 ms before the newest frames
-        if wpos - rpos > cap - SR as u64 / 10 { rpos = wpos - SR as u64 / 20; }
-        let frames = (wpos - rpos).min(4800);
-        raw.clear();
-        raw.resize(frames as usize * 8, 0);
-        let at = rpos % cap;
-        let first = frames.min(cap - at);
-        f.seek(SeekFrom::Start(HDR + at * 8)).map_err(|e| format!("audio.ring seek: {e}"))?;
-        f.read_exact(&mut raw[..first as usize * 8]).map_err(|e| format!("audio.ring read: {e}"))?;
-        if first < frames {
-            f.seek(SeekFrom::Start(HDR)).map_err(|e| format!("audio.ring seek: {e}"))?;
-            f.read_exact(&mut raw[first as usize * 8..]).map_err(|e| format!("audio.ring read: {e}"))?;
+        for block in pkt.chunks(9600) {
+            let frames = block.len() / 2;
+            let comp = crate::inject::capture_gain();
+            let now = now_s();
+            clean_samples(block, &mut stereo);
+            mono.clear();
+            let around_line;
+            if stereo.iter().all(|&x| x == 0.0) {
+                mono.resize(frames, 0.0);
+                around_line = around.push(None, frames, comp, crate::inject::volume_gen());
+                crate::inject::push(None, frames, now);
+            } else {
+                mono.extend(stereo.chunks_exact(2).map(|c| (c[0] * 0.5 + c[1] * 0.5) * comp));
+                around_line = around.push(Some(&stereo), frames, comp, crate::inject::volume_gen());
+                crate::inject::push(Some(&stereo), frames, now);
+            }
+            if let Some(l) = around_line { log(&l); }
+            dsp.push(&mono, now - frames as f64 / SR as f64, false);
         }
-        rpos += frames;
-        let frames = frames as usize;
-        pkt.clear();
-        pkt.extend(raw.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])));
-        let comp = crate::inject::capture_gain();
-        let now = now_s();
-        clean_samples(&pkt, &mut stereo);
-        mono.clear();
-        let around_line;
-        if stereo.iter().all(|&x| x == 0.0) {
-            mono.resize(frames, 0.0);
-            around_line = around.push(None, frames, comp, crate::inject::volume_gen());
-            crate::inject::push(None, frames, now);
-        } else {
-            mono.extend(stereo.chunks_exact(2).map(|c| (c[0] * 0.5 + c[1] * 0.5) * comp));
-            around_line = around.push(Some(&stereo), frames, comp, crate::inject::volume_gen());
-            crate::inject::push(Some(&stereo), frames, now);
-        }
-        if let Some(l) = around_line { log(&l); }
-        dsp.push(&mono, now - frames as f64 / SR as f64, false);
     }
     Ok(())
 }

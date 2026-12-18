@@ -1,0 +1,6 @@
+name = "Desktop Radio"
+version = "0.2.0"
+author = "moosky (based on GTA-VI-Spotify-Radio and its QBZ fork)"
+description = "Your music player (Spotify, YouTube in a browser, QBZ, VLC, ... any app with media controls) as a station on the radio wheel, played through the game's own car audio. Ctrl+Alt+M switches players. Turn off other radio mods."
+library = "libdesktop_radio.so"
+enabled = false

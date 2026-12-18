@@ -46,7 +46,7 @@ pub mod art;
 #[cfg(windows)] pub mod update;
 #[cfg(not(windows))] #[path = "linux/update.rs"] pub mod update;
 pub mod pad;
-pub mod qbz;
+pub mod player;
 #[cfg(windows)] mod hidpad;
 #[cfg(not(windows))] #[path = "linux/hidpad.rs"] mod hidpad;
 #[cfg(all(windows, feature = "pengvin"))] pub mod pengvin_shim;
@@ -104,9 +104,9 @@ static ACTIVE: AtomicBool = AtomicBool::new(false);
 #[cfg(windows)]
 static mut INSTANCE: HANDLE = std::ptr::null_mut();
 
-/// Log file next to the DLL: vi_radio.log (append).
+/// Log file in the mod folder: desktop_radio.log (append).
 pub fn log(msg: &str) {
-    let path = our_dir().join("vi_radio.log");
+    let path = our_dir().join("desktop_radio.log");
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
         let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
         let _ = writeln!(f, "{:>6} {}", t % 100000, msg);
@@ -140,7 +140,7 @@ pub fn our_path() -> std::path::PathBuf {
 
 /// Linux build: the library in the mod's folder.
 #[cfg(not(windows))]
-pub fn our_path() -> std::path::PathBuf { our_dir().join("libvi_radio.so") }
+pub fn our_path() -> std::path::PathBuf { our_dir().join("libdesktop_radio.so") }
 
 /// The process we are loaded into is rundll32 (the exit guard of inject.rs or the updater's box helper, which only need
 /// the vi_guard / vi_box export and must not start anything). Any other host is a game runtime (larp.exe, or whatever loads .asi files).
@@ -333,7 +333,7 @@ pub(crate) fn main_thread_body() -> u32 {
 }
 
 fn start_up() -> u32 { unsafe {
-    log(&format!("vi_radio loaded from {}", our_dir().display()));
+    log(&format!("Desktop Radio {} loaded from {}", env!("CARGO_PKG_VERSION"), our_dir().display()));
     // one active copy per game process (Linux build: PengVIn's mod host loads a mod once)
     #[cfg(windows)] {
     let name: Vec<u16> = format!("Local\\vi_radio_{}", std::process::id()).encode_utf16().chain(Some(0)).collect();
@@ -404,7 +404,7 @@ fn start_up() -> u32 { unsafe {
     if let Err(e) = silence::install(base, clone) { log(&format!("silence: {e}")); }
     retry("patch_ui", 30, 2, || setup::patch_ui(r));
     #[cfg(not(feature = "pengvin"))]
-    if retry("set_name", 6, 10, || setup::set_name("QBZ")).is_some() { game::set_changed(r); }
+    if retry("set_name", 6, 10, || setup::set_name(setup::STATION_NAME)).is_some() { game::set_changed(r); }
     #[cfg(feature = "pengvin")]
     log("set_name: the station is renamed when the wheel first asks for its name (setup::adopt_text)");
     // in-car dancing on our station (fake stream for the dance call sites, see dance.rs)
@@ -429,7 +429,7 @@ fn start_up() -> u32 { unsafe {
     let state = format!("{{\"pid\": {}, \"image\": {}, \"R\": {}, \"clone\": {}, \"label\": {}, \"title\": {}, \"artist\": {}, \"gen\": {}, \"link\": \"dll\"}}
 ",
                         std::process::id(), base, r, clone, clone + setup::NAME_OFF, tbuf, abuf, sgen);
-    let _ = std::fs::write(our_dir().join("vi_radio_state.json"), state);
+    let _ = std::fs::write(our_dir().join("desktop_radio_state.json"), state);
     log(&format!("step 2 done: clone {clone:#x}, state file written"));
     // step 5: the Spotify link (play/pause by station, song text, dance gate), in-process. Also without the song text:
     // before v0.3.2-rc.4 a failed songs::install (another mod's hook in the way, issues #8/#10) left the station silent

@@ -30,6 +30,7 @@
 # the Linux build's PengVIn mod ABI (vendored, GPL-3.0-or-later)
 !/asi/vendor/
 
+!/package/
 !/tools/
 /tools/*
 !/tools/make_icon.py

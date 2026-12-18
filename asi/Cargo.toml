@@ -1,10 +1,9 @@
 [package]
-name = "vi_radio"
-version = "0.3.2"
+name = "desktop_radio"
+version = "0.2.0"
 edition = "2021"
-description = "A Spotify station on GTA VI's radio wheel (Xbox build 1.0.2.1 under larp), played through the game's own audio"
-license = "MIT"
-repository = "https://github.com/c4k3ss/GTA-VI-Spotify-Radio"
+description = "Any music player as a station on the radio wheel, played through the game's own audio (PengVIn native mod)"
+license = "GPL-3.0-or-later"
 
 [features]
 # research exports for tools/inject.py `call` (memory dumps, text/native logs, watchpoints, the mixer recorder)
@@ -28,6 +27,12 @@ windows-core = "0.62"
 # Linux build (PengVIn's native mod host, which loads only Linux libraries): its mod ABI, vendored from PengVIn 61906cf
 [target.'cfg(unix)'.dependencies]
 pengvin-mod = { path = "vendor/pengvin-mod" }
+# covers from the player engine (art.rs)
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+
+[build-dependencies]
+cc = "1"
+pkg-config = "0.3"
 
 [dependencies]
 windows-sys = { version = "0.59", features = [

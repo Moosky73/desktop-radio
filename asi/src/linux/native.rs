@@ -11,12 +11,26 @@ static HOST: OnceLock<Host> = OnceLock::new();
 /// PengVIn's mod host (set when PengVIn loads the library, before anything else of ours runs).
 pub fn host() -> Option<Host> { HOST.get().copied() }
 
+/// PengVIn's data folder for the mod (mods/.pengvin/data/<id>): the player engine's choice and route journal.
+pub fn data_dir() -> Option<std::path::PathBuf> {
+    host().map(|h| std::path::PathBuf::from(h.data_dir())).filter(|p| !p.as_os_str().is_empty())
+}
+
+/// Messages for the screen, shown from the game's script thread (tick).
+static TOASTS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+pub fn toast(msg: &str) { if let Ok(mut t) = TOASTS.lock() { if t.len() < 8 { t.push(msg.to_string()); } } }
+
 /// The mod's folder (its package folder in PengVIn's mods folder): settings, the log, the loudness memory.
 pub fn mod_dir() -> Option<std::path::PathBuf> {
     host().map(|h| std::path::PathBuf::from(h.mod_dir())).filter(|p| !p.as_os_str().is_empty())
 }
 
-struct ViRadio { started: AtomicBool }
+struct ViRadio { started: AtomicBool, chord: AtomicBool }
+
+// Windows virtual keys (PengVIn's input API takes them)
+const VK_CONTROL: u8 = 0x11;
+const VK_MENU: u8 = 0x12;
+const VK_M: u8 = 0x4d;
 
 type CreateThread = unsafe extern "win64" fn(usize, usize, unsafe extern "win64" fn(*mut core::ffi::c_void) -> u32,
                                              *mut core::ffi::c_void, u32, *mut u32) -> usize;
@@ -61,11 +75,22 @@ impl GameThread {
 impl NativeMod for ViRadio {
     fn init(host: Host) -> Result<Self, String> {
         let _ = HOST.set(host);
-        host.log(LogLevel::Info, &format!("vi_radio (QBZ) {} loaded; data in {}", env!("CARGO_PKG_VERSION"), host.mod_dir()));
-        Ok(Self { started: AtomicBool::new(false) })
+        host.log(LogLevel::Info, &format!("Desktop Radio {} loaded; settings in {}", env!("CARGO_PKG_VERSION"), host.mod_dir()));
+        Ok(Self { started: AtomicBool::new(false), chord: AtomicBool::new(false) })
     }
 
     fn tick(&self, _frame: u32, _dt: f64, _player_ready: bool) {
+        if let Some(h) = host() {
+            if let Ok(mut t) = TOASTS.try_lock() {
+                for m in t.drain(..) { h.toast(&format!("Desktop Radio: {m}"), 4000); }
+            }
+            // Ctrl+Alt+M: the next music player
+            let input = h.input();
+            let down = input.window_focused() && input.is_key_down(VK_CONTROL) && input.is_key_down(VK_MENU) && input.is_key_down(VK_M);
+            if down && !self.chord.swap(true, Ordering::Relaxed) {
+                if !crate::player::cycle() { toast("the player engine is not running"); }
+            } else if !down { self.chord.store(false, Ordering::Relaxed); }
+        }
         if self.started.swap(true, Ordering::SeqCst) { return; }
         if crate::RUNNING.swap(true, Ordering::SeqCst) { return; }
         let ct = crate::linux::win32::import("CreateThread");
@@ -82,7 +107,10 @@ impl NativeMod for ViRadio {
         }
     }
 
-    fn shutdown(&self) { crate::detach(); }
+    fn shutdown(&self) {
+        crate::player::shutdown(); // the player back on the desktop first
+        crate::detach();
+    }
 }
 
 declare_mod!(ViRadio);

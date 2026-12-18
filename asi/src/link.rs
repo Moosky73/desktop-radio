@@ -91,7 +91,7 @@ pub fn on_detach() {
 
 struct Link {
     vol: crate::inject::SpotifyVolume,
-    ctrl: crate::qbz::Ctrl,  // QBZ fork: QBZ through the Linux helper (replaces the Windows media session)
+    ctrl: crate::player::Ctrl,  // the music player, through the player engine (player.rs)
     last_stats: Instant,
     left_at: Option<Instant>, // the player left our station while QBZ played for it
     last_want: bool,
@@ -127,26 +127,26 @@ fn read_wait(age: Duration) -> Option<Duration> {
 }
 
 fn run() {
-    let toml = std::fs::read_to_string(crate::our_dir().join("vi_radio.toml")).unwrap_or_default();
+    let toml = std::fs::read_to_string(crate::our_dir().join("desktop_radio.toml")).unwrap_or_default();
     let lufs = toml_num(&toml, "local_files_lufs").filter(|v| (-30.0..=-5.0).contains(v)).unwrap_or(-14.0);
     // QBZ fork: Qobuz streams are not loudness-normalized unless QBZ's own normalization is on, so every song is
     // treated like the Spotify build's local files: measured while it plays (kept for next time), turned down to
     // -14 LUFS when louder, never raised. `normalize = false` in vi_radio.toml turns this off.
     let norm = toml_bool(&toml, "normalize").or_else(|| toml_bool(&toml, "normalize_local_files")).unwrap_or(true);
     let loud = crate::loud::Loud::new(norm, lufs);
-    let mut l = Link { vol: crate::inject::SpotifyVolume::new(), ctrl: crate::qbz::Ctrl::new(), last_stats: Instant::now(),
+    let mut l = Link { vol: crate::inject::SpotifyVolume::new(), ctrl: crate::player::Ctrl::new(), last_stats: Instant::now(),
                        left_at: None, last_want: false, last_playing: false, ours_playing: false, last_state: String::new(),
                        last_song: (String::new(), String::new()), raw: (String::new(), String::new(), String::new()),
                        all: None, last_early: 0, last_carrier: f32::NAN.to_bits(), last_sid: 0x10000,
                        pause_on_start: true, start_check: None, was_playing: false, loud,
-                       art: crate::art::Art::new(toml_bool(&toml, "album_art").unwrap_or(false)), play_sent: None };
+                       art: crate::art::Art::new(toml_bool(&toml, "album_art").unwrap_or(true)), play_sent: None };
     l.pause_on_start = toml_bool(&toml, "pause_on_start").unwrap_or(true);
-    if l.pause_on_start { l.start_check = Some(Instant::now() + START_CHECK); } else { log("link: pause_on_start = false: QBZ playing outside the game is left alone"); }
+    if l.pause_on_start { l.start_check = Some(Instant::now() + START_CHECK); } else { log("link: pause_on_start = false: a player playing outside the game is left alone"); }
     if toml_bool(&toml, "controller_skip").unwrap_or(true) { crate::pad::start(); } else { log("link: controller_skip = false: no skipping from the controller"); }
     let world = toml_bool(&toml, "world_radios").unwrap_or(false);
     WORLD_RADIOS.store(world, Ordering::Relaxed);
-    log(if world { "link: world_radios = true: radios in the world tuned to the station play QBZ too" }
-        else { "link: only the player's own radio plays QBZ, also while the game goes on playing it after they get out (world_radios = true adds radios in the world)" });
+    log(if world { "link: world_radios = true: radios in the world tuned to the station play the player too" }
+        else { "link: only your own radio plays the station, also while the game goes on playing it after they get out (world_radios = true adds radios in the world)" });
     while !STOP.load(Ordering::SeqCst) {
         l.tick();
         // next full tick in 0.25 s (a new song is seen within that), or at once when the player tunes to / away from our
@@ -160,13 +160,14 @@ fn run() {
     }
     // unload: QBZ playing for us would come back on the speakers; pause it first (not one to hand back)
     if l.ours_playing && crate::inject::installed() && !(l.was_playing && !l.pause_on_start) {
-        if l.ctrl.send("pause") { log("link: QBZ paused (unload)"); }
+        if l.ctrl.send("pause") { log("link: player paused (unload)"); }
     }
     #[cfg(feature = "dev")] crate::rec::shutdown();
     crate::pad::stop();
     l.loud.finish();
     let Link { mut vol, mut ctrl, .. } = l;
     vol.shutdown(&mut ctrl);
+    crate::player::shutdown();
 }
 
 /// The game ran wave players of our station this long ago at most: some receiver is playing it.
@@ -281,6 +282,7 @@ impl Link {
         let skips = crate::pad::take(); // controller presses (pad.rs): acted on below, or dropped
         // QBZ's sound goes to the game only while the helper's audio connection is up (beat.rs)
         let meta = self.ctrl.poll().cloned();
+        while let Some(n) = self.ctrl.take_notice() { crate::linux::native::toast(&n); }
         let inj = crate::inject::installed() && crate::beat::available() && self.ctrl.connected();
         if want { self.left_at = None; } else if self.ours_playing && self.left_at.is_none() { self.left_at = Some(Instant::now()); }
         // just left our station: QBZ plays on (into the virtual output, unheard) for a moment
@@ -312,10 +314,10 @@ impl Link {
         let m = match meta {
             Some(m) if m.running => m,
             m => {
-                if !skips.is_empty() { log("pad: skip ignored (QBZ is not running)"); }
+                if !skips.is_empty() { log("pad: skip ignored (no player followed)"); }
                 self.start_check = None; // not running when the game started: nothing to pause
                 crate::dance::MUSIC.store(false, Ordering::Relaxed);
-                self.state(format!("ours={want} radio_on={on} qbz={}", if m.is_some() { "not running" } else { "no helper" }));
+                self.state(format!("ours={want} radio_on={on} player={}", if m.is_some() { "not running" } else if self.ctrl.connected() { "none yet" } else { "no engine" }));
                 return;
             }
         };
@@ -326,11 +328,11 @@ impl Link {
                 self.start_check = None;
             } else if Instant::now() >= until {
                 self.start_check = None;
-                log("link: QBZ was playing when the game started and could not be paused");
+                log("link: the player was playing when the game started and could not be paused");
             } else if self.ctrl.send("pause") {
                 self.start_check = None;
                 playing = false;
-                log("link: QBZ was playing when the game started: paused (pause_on_start = false in vi_radio.toml keeps it playing)");
+                log("link: the player was playing when the game started: paused (pause_on_start = false in desktop_radio.toml keeps it playing)");
             }
         }
         // controller skip (pad.rs): only while our station plays
@@ -338,7 +340,7 @@ impl Link {
         for (at, k) in skips {
             let what = if k == crate::pad::Skip::Next { "next song" } else { "previous song" };
             if !crate::pad::fresh(at) { log(&format!("pad: {what} dropped (pressed too long ago)")); continue; }
-            if !want_now() { log("pad: skip ignored (the game is not playing the QBZ station)"); continue; }
+            if !want_now() { log("pad: skip ignored (the game is not playing the station)"); continue; }
             sent = true;
             let cmd = if k == crate::pad::Skip::Next { "next" } else { "previous" };
             if self.ctrl.send(cmd) { log(&format!("link: {what} (controller)")); } else { log(&format!("link: {what} (controller) failed: helper gone")); }
@@ -359,7 +361,7 @@ impl Link {
         } else if !want && playing && self.ours_playing && !grace {
             if self.was_playing && !self.pause_on_start {
                 self.ours_playing = false; // keeps playing; its sound goes back to the speakers (SpotifyVolume, 600 ms)
-                log("link: QBZ handed back playing (it was playing before the station took it)");
+                log("link: player handed back playing (it was playing before the station took it)");
             } else if self.ctrl.send("pause") {
                 self.ours_playing = false;
             }
@@ -373,13 +375,13 @@ impl Link {
                 self.all = if m.artists.is_empty() { None } else { Some(m.artists.clone()) };
             }
             let key = crate::loud::key(&title, &artist, &m.album);
-            self.art.tick(m.art.as_deref(), &key);
+            self.art.tick(m.art, &key);
             self.loud.tick(&key, &title, Some(true)); // every song: measured while it plays
             self.publish_song(&title, &artist);
         }
         let via = if by_radio || !by_game { "" } else if own { " via=own" } else { " via=world" };
-        self.state(format!("ours={want} radio_on={on}{via}{} qbz={} {title}",
-            if grace { " (grace)" } else { "" }, if m.status.is_empty() { "?" } else { m.status.as_str() }));
+        self.state(format!("ours={want} radio_on={on}{via}{} player={} {} {title}",
+            if grace { " (grace)" } else { "" }, m.player, if m.status.is_empty() { "?" } else { m.status.as_str() }));
     }
 }
 

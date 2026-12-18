@@ -1,0 +1,7 @@
+# Desktop Radio settings. Remove the # in front of a line to change it; the game reads this file when it starts.
+
+# album_art = false        # the wheel shows the station's own logo instead of the song's cover
+# normalize = false        # play songs as the player gives them, instead of matching the game's stations (-14 LUFS)
+# local_files_lufs = -14   # the loudness songs are matched to (-11 louder, -19 quieter)
+# controller_skip = false  # no song skipping from the controller (d-pad left + B / X while the station plays)
+# world_radios = true      # radios in the world tuned to the station play your music too

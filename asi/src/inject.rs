@@ -573,7 +573,7 @@ impl SpotifyVolume {
 
     /// Called every link tick: `on` = our station plays and the hook is in; `grace` = the player just left it and QBZ
     /// keeps playing (link.rs GRACE): stay routed and keep the ring filled, so coming back is instant.
-    pub fn tick(&mut self, ctrl: &mut crate::qbz::Ctrl, on: bool, grace: bool, _playing: bool) {
+    pub fn tick(&mut self, ctrl: &mut crate::player::Ctrl, on: bool, grace: bool, _playing: bool) {
         if on {
             self.restore_due = None;
             // asked again every 2 s (cheap; the helper also keeps new QBZ streams where they belong)
@@ -584,7 +584,7 @@ impl SpotifyVolume {
                 self.routed = true;
                 // the move takes a moment; what is still on its way from before it is silence anyway
                 HOLD_UNTIL.store((crate::beat::now_s() + 0.15).to_bits(), Ordering::SeqCst);
-                log("inject: QBZ's sound goes through the game");
+                log("inject: the player's sound goes through the game");
                 VOL_EVENT.store(1, Ordering::Relaxed);
             }
             COMP.store(1f32.to_bits(), Ordering::SeqCst);
@@ -601,18 +601,18 @@ impl SpotifyVolume {
         }
     }
 
-    fn restore_now(&mut self, ctrl: &mut crate::qbz::Ctrl) {
+    fn restore_now(&mut self, ctrl: &mut crate::player::Ctrl) {
         FEED.store(false, Ordering::SeqCst);
         // not connected: the helper already put it back when the connection dropped
         let sent = ctrl.send("route_desktop");
         self.routed = false;
         self.restore_due = None;
-        log(if sent { "inject: QBZ's sound back on the speakers" } else { "inject: QBZ's sound back on the speakers (by the helper)" });
+        log(if sent { "inject: the player's sound back on the speakers" } else { "inject: the player's sound back on the speakers (engine gone)" });
         VOL_EVENT.store(2, Ordering::Relaxed);
     }
 
     /// Link thread exit (unload): put the sound back now.
-    pub fn shutdown(&mut self, ctrl: &mut crate::qbz::Ctrl) {
+    pub fn shutdown(&mut self, ctrl: &mut crate::player::Ctrl) {
         FEED.store(false, Ordering::SeqCst);
         if self.routed { self.restore_now(ctrl); }
     }
