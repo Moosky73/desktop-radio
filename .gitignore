@@ -5,6 +5,7 @@
 !/.gitattributes
 !/README.md
 !/LICENSE
+!/LICENSE-GPL
 !/logo.png
 !/assets/
 !/docs/
@@ -18,6 +19,14 @@
 !/asi/Cargo.lock
 !/asi/rust-toolchain.toml
 !/asi/src/
+!/asi/build.rs
+# Desktop Radio's player engine (C++, GPL-3.0-or-later) and its tests
+!/asi/backend/
+!/asi/include/
+!/asi/shared/
+!/asi/tests/
+!/asi/desktop-radio-logo.png
+!/asi/desktop-radio-logo.svg
 # the Linux build's PengVIn mod ABI (vendored, GPL-3.0-or-later)
 !/asi/vendor/
 

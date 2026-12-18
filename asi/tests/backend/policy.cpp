@@ -1,0 +1,133 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "controller.h"
+#include "queue.h"
+#include <cstdio>
+#include <cstdlib>
+#include <thread>
+static void check(bool v,const char *message) { if (!v) { std::fprintf(stderr,"%s\n",message); std::exit(1); } }
+int main(int argc,char **argv) {
+    using namespace radio;
+    (void)argc; (void)argv;
+    sr_state state{}; state.timestamp_ns=1000000000; state.receiver_volume=1; state.radio_volume=1;
+    state.flags=SR_VALID|SR_SELECTED|SR_POWERED|SR_INTERIOR;
+    check(!mixState(state,state.timestamp_ns).hardMute,"fresh interior audible");
+    check(mixState(state,state.timestamp_ns+2500000001).hardMute,"interior expires");
+    state.flags &= ~SR_INTERIOR;
+    check(mixState(state,state.timestamp_ns+400000001).hardMute,"exterior expires");
+    state.flags |= SR_HEADPHONES;
+    check(mixState(state,state.timestamp_ns).gain.left==1,"headphones stereo");
+    state.radio_volume=0;
+    check(mixState(state,state.timestamp_ns).hardMute,"native zero radio volume mutes immediately");
+    state.radio_volume=.25f;
+    check(mixState(state,state.timestamp_ns).volume==.25f,"native radio gain reaches the mixer without a private multiplier");
+    state.radio_volume=1;
+    PlaybackPolicy policy; Track track; track.id="one"; track.status="Playing";
+    check(policy.update(state,state.timestamp_ns,":1.1",track,false).empty(),"no autoplay by default");
+    state.flags |= SR_PAUSED;
+    check(policy.update(state,state.timestamp_ns,":1.1",track,false)=="Pause","game pause pauses owned session");
+    check(!policy.ownsPause(),"failed/unacknowledged pause never owned");
+    track.status="Paused"; policy.acknowledged("Pause",track);
+    state.flags &= ~SR_PAUSED;
+    check(policy.update(state,state.timestamp_ns,":1.1",track,false)=="Play","only owned pause resumes");
+    policy.userAction();
+    check(policy.update(state,state.timestamp_ns,":1.1",track,false).empty(),"manual pause not resumed");
+    policy.acknowledged("Pause",track);
+    check(policy.update(state,state.timestamp_ns,":1.2",track,false).empty(),"new player owner not resumed");
+    policy.acknowledged("Pause",track); track.id="two";
+    check(policy.update(state,state.timestamp_ns,":1.2",track,false).empty(),"changed track clears ownership");
+    state.flags &= ~SR_SELECTED; track.status="Playing";
+    check(policy.update(state,state.timestamp_ns,":1.2",track,false)=="Pause","station switch pauses previously selected Spotify");
+    check(policy.update(state,state.timestamp_ns+1,":1.2",track,false)=="Pause","failed detune pause can retry");
+    policy.sent("Pause",state.timestamp_ns,track);
+    check(policy.update(state,state.timestamp_ns+1,":1.2",track,false).empty(),"detune pause waits for acknowledgement");
+    track.status="Paused"; policy.observe(track,state.timestamp_ns+1);
+    check(policy.update(state,state.timestamp_ns+1,":1.2",track,false).empty(),"stock station never resumes an owned pause");
+    state.flags |= SR_SELECTED;
+    check(policy.update(state,state.timestamp_ns+1,":1.2",track,false)=="Play","returning to Spotify resumes its owned pause without autoplay");
+    policy.userAction();
+    check(policy.update(state,state.timestamp_ns+1,":1.2",track,false).empty(),"return respects manual pause without autoplay");
+    state.flags &= ~SR_SELECTED; policy.update(state,state.timestamp_ns+1,":1.2",track,false);
+    track.status="Playing";
+    check(policy.update(state,state.timestamp_ns+1,":1.2",track,false)=="Pause","desktop play stays paused while another station is selected");
+    policy.reset();
+    check(policy.update(state,state.timestamp_ns,":1.2",track,true)=="Pause","starting on stock radio pauses Spotify before first selection");
+    check(!policy.ownsPause(),"initial pause must be acknowledged before ownership");
+    policy.sent("Pause",state.timestamp_ns,track);
+    check(policy.update(state,state.timestamp_ns+1,":1.2",track,true).empty(),"startup pause is not sent twice while pending");
+    track.status="Paused"; policy.observe(track,state.timestamp_ns+1);
+    check(policy.ownsPause(),"startup pause acknowledgement owns the pause");
+    state.flags |= SR_SELECTED;
+    check(policy.update(state,state.timestamp_ns,":1.2",track,false)=="Play","first selection resumes startup-owned pause without autoplay");
+    policy.userAction(); track.status="Playing";
+    state.flags &= ~SR_SELECTED;
+    check(policy.update(state,state.timestamp_ns+1,":1.5",track,true)=="Pause","replacement player is paused by fresh stock radio state");
+    state.flags |= SR_SELECTED; policy.update(state,state.timestamp_ns,":1.5",track,true);
+    state.flags &= ~(SR_SELECTED|SR_VALID);
+    check(policy.update(state,state.timestamp_ns,":1.5",track,true).empty(),"invalid station snapshot cannot pause Spotify");
+    state.flags|=SR_VALID;
+    check(policy.update(state,state.timestamp_ns+2500000001,":1.5",track,true).empty(),"stale stock station snapshot cannot pause Spotify");
+    policy.reset(); state.flags|=SR_VALID|SR_SELECTED|SR_PAUSED; track.status="Playing";
+    check(policy.update(state,state.timestamp_ns,":1.3",track,false)=="Pause","new pause requested");
+    policy.sent("Pause",state.timestamp_ns,track);
+    check(policy.update(state,state.timestamp_ns+1,":1.3",track,false).empty(),"pending command never floods D-Bus");
+    track.status="Paused"; policy.observe(track,state.timestamp_ns+1000000001);
+    check(!policy.ownsPause() && !policy.pending(),"late acknowledgement never claims a user pause");
+    policy.sent("Pause",state.timestamp_ns,track); policy.observe(track,state.timestamp_ns+1);
+    check(policy.ownsPause(),"timely acknowledgement owns pause");
+    policy.userAction(); check(!policy.ownsPause(),"explicit transport cancels pending ownership");
+    policy.reset(); track.status="Paused"; state.flags=SR_VALID|SR_SELECTED|SR_POWERED|SR_INTERIOR;
+    check(policy.update(state,state.timestamp_ns,":1.4",track,true)=="Play","entering Spotify station starts a paused track");
+    policy.sent("Play",state.timestamp_ns,track); track.status="Playing"; policy.observe(track,state.timestamp_ns+1);
+    state.flags &= ~(SR_POWERED|SR_INTERIOR);
+    check(policy.update(state,state.timestamp_ns,":1.4",track,true).empty(),"vehicle exit keeps the music going");
+    state.flags |= SR_INTERIOR;
+    check(policy.update(state,state.timestamp_ns,":1.4",track,true)=="Pause","radio off inside the vehicle pauses");
+    check(policy.update(state,state.timestamp_ns+1,":1.4",track,true)=="Pause","failed pause can be retried");
+    policy.sent("Pause",state.timestamp_ns,track); track.status="Paused"; policy.observe(track,state.timestamp_ns+1);
+    state.flags |= SR_POWERED;
+    check(policy.update(state,state.timestamp_ns,":1.4",track,true)=="Play","radio back on resumes playback");
+    policy.sent("Play",state.timestamp_ns,track); track.status="Playing"; policy.observe(track,state.timestamp_ns+1);
+    policy.userAction(); track.status="Paused";
+    check(policy.update(state,state.timestamp_ns,":1.4",track,true).empty(),"manual pause immediately after owned resume is not overridden by autoplay");
+    state.flags |= SR_PAUSED; policy.update(state,state.timestamp_ns,":1.4",track,true); state.flags &= ~SR_PAUSED;
+    check(policy.update(state,state.timestamp_ns,":1.4",track,true).empty(),"unpausing game respects manual pause even with autoplay");
+    state.flags &= ~SR_SELECTED;
+    check(policy.update(state,state.timestamp_ns,":1.4",track,true).empty(),"detuning a paused track sends no redundant pause");
+    state.flags |= SR_SELECTED;
+    check(policy.update(state,state.timestamp_ns,":1.4",track,true)=="Play","new tuning activation permits autoplay again");
+    Queue<uint32_t,64> queue;
+    std::thread producer([&]{for(uint32_t i=0;i<100000;++i) while(!queue.push(i)) std::this_thread::yield();});
+    for(uint32_t i=0;i<100000;++i) { uint32_t value; while(!queue.pop(value)) std::this_thread::yield(); check(value==i,"SPSC ordering"); }
+    producer.join();
+    for(uint32_t i=0;i<64;++i) check(queue.push(i),"queue capacity");
+    check(!queue.push(65),"bounded queue overflow"); queue.discard(); check(queue.size()==0,"consumer discard");
+    {   // Player choice: Automatic follows what plays; a pinned player is always used.
+        std::vector<Candidate> list{{":a","spotify","Spotify","Paused"},{":b","strawberry","Strawberry","Playing"}};
+        PlayerChoice c;
+        check(c.choose(list,false).empty(),"nothing taken before tuning in");
+        check(c.choose(list,true)==":b" && c.remembered=="strawberry","Automatic takes the playing player");
+        list[1].status="Paused";
+        check(c.choose(list,true)==":b","a paused player is kept while nothing else plays");
+        list[0].status="Playing";
+        check(c.choose(list,true)==":a","Automatic moves to a player that starts playing");
+        check(c.choose(list,false)==":a","kept after tuning out");
+        list.erase(list.begin());
+        check(c.choose(list,false).empty(),"a player that quit is dropped");
+        check(c.choose(list,true)==":b","then the next one is taken on tune-in");
+        list.insert(list.begin(),{":a","spotify","Spotify","Paused"});
+        c.remembered="spotify"; c.current.clear();
+        list[1].status="Paused";
+        check(c.choose(list,true)==":a","with nothing playing, the remembered player wins");
+        check(c.cycle(list)=="Spotify" && c.choice=="spotify","switch: first player by name");
+        check(c.current.empty(),"switching drops the current player");
+        list[1].status="Playing";
+        check(c.choose(list,true)==":a","a pinned player is used even when another plays");
+        check(c.cycle(list)=="Strawberry" && c.choice=="strawberry","switch: next player");
+        check(c.cycle(list).starts_with("Automatic") && c.choice.empty(),"switch: back to Automatic");
+        c.choice="vlc";
+        check(c.choose(list,true).empty(),"a pinned player that is not open is waited for");
+        check(c.cycle(list).starts_with("Automatic"),"switching from a closed pinned player returns to Automatic");
+        check(c.cycle({})=="No music players found" && c.choice.empty(),"switching with no players");
+        check(c.wantsStatus(true,"Paused") && !c.wantsStatus(true,"Playing") && !c.wantsStatus(false,"Paused"),"status reads only when needed");
+    }
+}
