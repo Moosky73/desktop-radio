@@ -192,7 +192,13 @@ int main(int argc,char** argv) {
         check(sound->peak.load()>9000,"routed back to the desktop on request");
         read();
         check(info.running && !info.capturing,"player still followed after routing back");
+        spotify_radio_command(runtime,SR_ROUTE_GAME);
+        spotify_radio_command(runtime,SR_PLAY);
+        for (int n=0;n<100 && !player.playing.load();++n) std::this_thread::sleep_for(20ms);
+        std::this_thread::sleep_for(600ms);
+        const auto pauses=player.pauseCount.load();
         spotify_radio_destroy(runtime);
+        check(player.pauseCount.load()==pauses+1 && !player.playing.load(),"the game quitting pauses the player");
     }
     graph.reset(); browser.reset(); sound.reset();
     std::fprintf(stderr,"link: all passed\n");

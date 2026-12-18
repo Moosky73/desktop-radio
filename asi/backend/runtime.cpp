@@ -113,6 +113,16 @@ struct sr_runtime {
         uint32_t pid{};
         uint64_t nextRead{}, retryAt{};
         bool routeGame=false;
+        // The player the station leaves (another chosen, or the game quits) is paused, so it never
+        // goes on playing on the desktop. Waits briefly for it, while it's still turned down.
+        const auto release=[&] {
+            if (!media || owner.empty() || track.status!="Playing") return;
+            try {
+                media->command(owner,"Pause");
+                for (int n=0;n<25 && media->read(owner).status=="Playing";++n) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                std::this_thread::sleep_for(std::chrono::milliseconds(100)); // its last buffer, still at -80 dB
+            } catch (const std::exception&) {}
+        };
         std::vector<Command> waiting; // transport asked for before a player was found: kept for 1 s
         try {
             while (!stop.load()) {
@@ -148,6 +158,7 @@ struct sr_runtime {
                             const auto selected=choice.choose(list,routeGame);
                             if (choice.remembered!=before) saveChoice();
                             if (selected.empty()) {
+                                release();
                                 audio.reset(); audioStats={}; track={}; owner.clear(); player.clear(); playerName.clear();
                                 status=list.empty() ? "Waiting for a music player" :
                                     !choice.choice.empty() && std::none_of(list.begin(),list.end(),[&](const auto& c){return c.key==choice.choice;}) ?
@@ -155,6 +166,7 @@ struct sr_runtime {
                             } else {
                                 auto newOwner=media->owner(selected);
                                 if (newOwner!=owner || selected!=player) {
+                                    if (selected!=player) release();
                                     audio.reset(); audioStats={};
                                     owner=std::move(newOwner); player=selected; pid=media->pid(owner);
                                     for (const auto& c:list) if (c.name==selected) playerName=c.identity;
@@ -189,6 +201,7 @@ struct sr_runtime {
                 std::unique_lock lock(waitMutex);
                 wake.wait_for(lock,std::chrono::milliseconds(20),[this]{return stop.load();});
             }
+            release(); // the game quits: the player stops with it
         } catch (...) {}
         audio.reset();
     }
