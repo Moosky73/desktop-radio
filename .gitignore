@@ -1,0 +1,26 @@
+# Allow-list: everything here is local (dev notes, research scripts and their logs, reference code, builds,
+# recordings) unless listed below.
+/*
+!/.gitignore
+!/.gitattributes
+!/README.md
+!/LICENSE
+!/logo.png
+!/assets/
+!/docs/
+/docs/*
+!/docs/images/
+!/.github/
+
+!/asi/
+/asi/*
+!/asi/Cargo.toml
+!/asi/Cargo.lock
+!/asi/rust-toolchain.toml
+!/asi/src/
+# the Linux build's PengVIn mod ABI (vendored, GPL-3.0-or-later)
+!/asi/vendor/
+
+!/tools/
+/tools/*
+!/tools/make_icon.py
