@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "artwork_cache.h"
 #include "artwork.h"
-#include <openssl/evp.h>
+#include <dlfcn.h>
 #include <algorithm>
 #include <array>
 #include <cstdlib>
@@ -14,6 +14,33 @@
 
 namespace radio {
 namespace {
+// OpenSSL's digests, loaded when first needed from whichever libcrypto the system has (3 or 4), so the
+// mod runs on any distribution. Without one, covers come from the players' web addresses only.
+constexpr size_t EVP_MAX_MD_SIZE=64;
+struct Crypto {
+    using Md=const void*(*)();
+    int (*digest)(const void*,size_t,unsigned char*,unsigned*,const void*,void*){};
+    Md sha1{}, sha256{}, md5{};
+    Crypto() {
+        for (const char *name:{"libcrypto.so.4","libcrypto.so.3","libcrypto.so"}) {
+            void *lib=dlopen(name,RTLD_NOW|RTLD_LOCAL);
+            if (!lib) continue;
+            digest=reinterpret_cast<decltype(digest)>(dlsym(lib,"EVP_Digest"));
+            sha1=reinterpret_cast<Md>(dlsym(lib,"EVP_sha1"));
+            sha256=reinterpret_cast<Md>(dlsym(lib,"EVP_sha256"));
+            md5=reinterpret_cast<Md>(dlsym(lib,"EVP_md5"));
+            if (digest && sha1 && sha256 && md5) return;
+            digest=nullptr;
+        }
+    }
+};
+int EVP_Digest(const void *data,size_t size,unsigned char *out,unsigned *length,const void *md,void *) {
+    static const Crypto crypto;
+    return crypto.digest && md ? crypto.digest(data,size,out,length,md,nullptr) : 0;
+}
+const void *EVP_sha1() { static const Crypto c; return c.sha1 ? c.sha1() : nullptr; }
+const void *EVP_sha256() { static const Crypto c; return c.sha256 ? c.sha256() : nullptr; }
+const void *EVP_md5() { static const Crypto c; return c.md5 ? c.md5() : nullptr; }
 // Chromium net/disk_cache/simple: v5 header, key, body, EOF, HTTP metadata,
 // optional SHA256(key), EOF. Fields are little endian; EOF records are 24 bytes.
 uint64_t number(std::span<const unsigned char> b, size_t offset, size_t size) {
