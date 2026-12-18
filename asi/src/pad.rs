@@ -50,6 +50,9 @@ pub fn take() -> Vec<(Instant, Skip)> {
 /// A press made at `t` may still be acted on (link.rs checks again right before it skips).
 pub fn fresh(t: Instant) -> bool { t.elapsed() < FRESH }
 
+/// A skip from the keyboard (Ctrl+Shift+L / Ctrl+Shift+J, linux/native.rs): handled like a controller press.
+pub fn press(skip: Skip) { presses().push((Instant::now(), skip)); }
+
 /// A press is waiting (link.rs then ticks at once).
 pub fn pending() -> bool { presses().iter().any(|(t, _)| fresh(*t)) }
 

@@ -19,8 +19,9 @@ A mod for **PengVIn** (native Linux mods), for the Xbox build 1.0.2.1 of the gam
 * **Follows the radio.** Tune in and your player starts; tune away or turn the radio off and it pauses.
 * **Player selection.** It follows whichever player is playing when you tune in (Automatic). **Ctrl+Alt+M** in game
   switches: Automatic, then each open player by name. The choice is remembered.
-* **Controller skipping** while the station plays: hold d-pad left and press B for the next song, X for the
-  previous one (Circle and Square on a DualSense).
+* **Skipping songs** while the station plays: **Ctrl+Shift+L** for the next song and **Ctrl+Shift+J** for the
+  previous one on the keyboard, or hold d-pad left and press B / X on a controller (Circle / Square on a
+  DualSense).
 * **Leaves your desktop audio alone.** Nothing is re-routed: while the station plays, your player's own stream is
   turned down to -80 dB (silent) and recorded directly, then turned back up when you leave the station or quit the
   game. EasyEffects and other audio tools keep working as before.

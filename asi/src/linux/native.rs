@@ -27,7 +27,10 @@ pub fn mod_dir() -> Option<std::path::PathBuf> {
 
 struct ViRadio { started: AtomicBool }
 
-const VK_M: u8 = 0x4d; // Windows virtual key, as PengVIn reports keys
+// Windows virtual keys, as PengVIn reports keys
+const VK_M: u8 = 0x4d;
+const VK_L: u8 = 0x4c;
+const VK_J: u8 = 0x4a;
 
 type CreateThread = unsafe extern "win64" fn(usize, usize, unsafe extern "win64" fn(*mut core::ffi::c_void) -> u32,
                                              *mut core::ffi::c_void, u32, *mut u32) -> usize;
@@ -100,10 +103,18 @@ impl NativeMod for ViRadio {
         }
     }
 
-    /// Ctrl+Alt+M: the next music player (taken from the game, so M does nothing else then).
+    /// Ctrl+Alt+M: the next music player. Ctrl+Shift+L / Ctrl+Shift+J: next / previous song while the station plays
+    /// (like the controller skip). These chords are kept from the game.
     fn on_key(&self, vk: u8, down: bool, repeats: u16, modifiers: u8) -> bool {
-        use pengvin_mod::input::{MOD_ALT, MOD_CTRL};
-        if vk != VK_M || modifiers & (MOD_CTRL | MOD_ALT) != MOD_CTRL | MOD_ALT { return false; }
+        use pengvin_mod::input::{MOD_ALT, MOD_CTRL, MOD_SHIFT};
+        let mods = modifiers & (MOD_CTRL | MOD_ALT | MOD_SHIFT);
+        if mods == MOD_CTRL | MOD_SHIFT && (vk == VK_L || vk == VK_J) {
+            if down && repeats == 0 {
+                crate::pad::press(if vk == VK_L { crate::pad::Skip::Next } else { crate::pad::Skip::Previous });
+            }
+            return true;
+        }
+        if vk != VK_M || mods != MOD_CTRL | MOD_ALT { return false; }
         if down && repeats == 0 {
             crate::log("player: Ctrl+Alt+M");
             if !crate::player::cycle() { toast("the player engine is not running"); }
